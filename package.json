@@ -1,0 +1,14 @@
+{
+  "name": "terminal-status-title",
+  "version": "0.1.0",
+  "description": "Pi extension that shows the agent's status and the project name in the terminal title",
+  "type": "module",
+  "license": "MIT",
+  "keywords": ["pi-package"],
+  "scripts": {
+    "check": "node check.mjs"
+  },
+  "pi": {
+    "extensions": ["./index.js"]
+  }
+}

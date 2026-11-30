@@ -20,12 +20,12 @@ const worktree = join(fixture, "b54948d0-67d0-4dd6-a7de-b6f95973a859");
 const git = (...args) => execFileSync("git", args, { cwd: fixture, stdio: "ignore" });
 
 const ctx = {
-  hasUI: true,
+  mode: "tui",
   cwd: "/repo",
   sessionManager: { getSessionId: () => sessionId },
   ui: { setTitle: title => titles.push(title) },
 };
-const fire = (name, event = {}) => handlers.get(name)(event, ctx);
+const fire = (name, event = {}, context = ctx) => handlers.get(name)(event, context);
 const child = (status) => ({ id: `child-${status}`, taskId: "task", status, coordinator: false, startedAt: 0, turns: 0 });
 const activity = (active, id = sessionId, commands = 0) =>
   events.emit("dev/work-view", {
@@ -44,6 +44,10 @@ try {
     getSessionName: () => sessionName,
     events,
   });
+  await fire("session_start", {}, { ...ctx, mode: "print" });
+  await fire("agent_start", {}, { ...ctx, mode: "print" });
+  await fire("agent_settled", {}, { ...ctx, mode: "print" });
+  assert.equal(titles.length, 0, "non-TUI sessions never write titles");
   activity(true);
   await fire("session_start");
   mock.timers.tick(0);

@@ -1,5 +1,5 @@
-import { execFileSync } from "node:child_process";
-import { basename as pathBasename, dirname } from "node:path";
+import { readFileSync, statSync } from "node:fs";
+import { basename, dirname, join, resolve } from "node:path";
 
 const DEFAULT_TITLE = "dev";
 const MAX_TITLE_LENGTH = 40;
@@ -11,48 +11,48 @@ function truncateTitle(title) {
   return title.slice(0, MAX_TITLE_LENGTH - 3) + "...";
 }
 
-function basename(path) {
-  if (!path) return DEFAULT_TITLE;
-
-  const trimmed = path.replace(/[\\/]+$/, "");
-  if (!trimmed) return DEFAULT_TITLE;
-
-  return trimmed.split(/[\\/]/).pop() || DEFAULT_TITLE;
-}
-
 function getSessionName(pi) {
-  const name = pi.getSessionName?.();
+  const name = pi.getSessionName();
   return typeof name === "string" ? name.trim() : "";
 }
 
 function getProjectName(cwd) {
   if (!cwd) return DEFAULT_TITLE;
 
-  try {
-    const [commonDir, root] = execFileSync(
-      "git",
-      ["rev-parse", "--path-format=absolute", "--git-common-dir", "--show-toplevel"],
-      { cwd, encoding: "utf8", timeout: 1000, stdio: ["ignore", "pipe", "ignore"] },
-    ).split("\n");
-    // Linked worktrees share the original repository's .git directory.
-    return basename(pathBasename(commonDir) === ".git" ? dirname(commonDir) : root);
-  } catch {
-    return basename(cwd);
+  const start = resolve(cwd);
+  for (let dir = start; ; dir = dirname(dir)) {
+    const dotGit = join(dir, ".git");
+    let info;
+    try {
+      info = statSync(dotGit);
+    } catch {
+      info = undefined;
+    }
+    if (info?.isDirectory()) return basename(dir) || DEFAULT_TITLE;
+    if (info?.isFile()) {
+      try {
+        const pointer = /^gitdir:\s*(.+)$/m.exec(readFileSync(dotGit, "utf8"))?.[1]?.trim();
+        if (pointer) {
+          const gitDir = resolve(dir, pointer);
+          let common = gitDir;
+          try {
+            const commonRef = readFileSync(join(gitDir, "commondir"), "utf8").trim();
+            if (commonRef) common = resolve(gitDir, commonRef);
+          } catch {}
+          // Linked worktrees share the original repository's .git directory.
+          return basename(basename(common) === ".git" ? dirname(common) : dir) || DEFAULT_TITLE;
+        }
+      } catch {}
+      return basename(dir) || DEFAULT_TITLE;
+    }
+    const parent = dirname(dir);
+    if (parent === dir) return basename(start) || DEFAULT_TITLE;
   }
-}
-
-function isSpinningStatus(status) {
-  return status === "working";
 }
 
 function statusIndicator(status, spinnerFrame) {
-  if (isSpinningStatus(status)) {
-    if (SPINNER_FRAMES.length === 0) return "◉";
-    return SPINNER_FRAMES[spinnerFrame % SPINNER_FRAMES.length];
-  }
-
+  if (status === "working") return SPINNER_FRAMES[spinnerFrame % SPINNER_FRAMES.length];
   if (status === "done") return "✓";
-  if (status === "error") return "✗";
   return "○";
 }
 
@@ -68,21 +68,20 @@ export default function terminalStatusTitle(pi) {
   let spinnerFrame = 0;
   let spinnerInterval;
   let deferredWrite;
-  let lastCtx;
+  let active;
   let projectCwd;
   let projectName = DEFAULT_TITLE;
 
   function clearDeferredWrite() {
     if (!deferredWrite) return;
-
     clearTimeout(deferredWrite);
     deferredWrite = undefined;
   }
 
-  function writeTitle(ctx = lastCtx) {
-    if (!ctx?.hasUI) return;
+  function writeTitle(ctx = active) {
+    if (!ctx) return;
 
-    lastCtx = ctx;
+    active = ctx;
     if (projectCwd !== ctx.cwd) {
       projectName = getProjectName(ctx.cwd);
       projectCwd = ctx.cwd;
@@ -92,18 +91,17 @@ export default function terminalStatusTitle(pi) {
 
   function stopSpinner() {
     if (!spinnerInterval) return;
-
     clearInterval(spinnerInterval);
     spinnerInterval = undefined;
     spinnerFrame = 0;
   }
 
   function startSpinner(ctx) {
-    if (!ctx?.hasUI || spinnerInterval) return;
+    if (!ctx || spinnerInterval) return;
 
     spinnerFrame = 0;
     spinnerInterval = setInterval(() => {
-      if (!isSpinningStatus(status)) {
+      if (status !== "working") {
         stopSpinner();
         return;
       }
@@ -111,15 +109,15 @@ export default function terminalStatusTitle(pi) {
       spinnerFrame = (spinnerFrame + 1) % SPINNER_FRAMES.length;
       writeTitle();
     }, SPINNER_INTERVAL_MS);
-    spinnerInterval.unref?.();
+    spinnerInterval.unref();
   }
 
   function setStatus(nextStatus, ctx) {
     clearDeferredWrite();
     status = nextStatus;
-    lastCtx = ctx;
+    active = ctx;
 
-    if (isSpinningStatus(status)) {
+    if (status === "working") {
       startSpinner(ctx);
     } else {
       stopSpinner();
@@ -128,7 +126,7 @@ export default function terminalStatusTitle(pi) {
     writeTitle(ctx);
   }
 
-  function refreshStatus(ctx = lastCtx) {
+  function refreshStatus(ctx = active) {
     if (!ctx) return;
     const workActive = workActivity?.sessionId === ctx.sessionManager.getSessionId() && workActivity.active;
     setStatus(workActive ? "working" : leadStatus, ctx);
@@ -139,7 +137,7 @@ export default function terminalStatusTitle(pi) {
   // well: its outcome resumes the lead just as a child's does.
   pi.events.on("dev/work-view", (view) => {
     if (!view || typeof view.sessionId !== "string" || !Array.isArray(view.children)) return;
-    if (lastCtx && view.sessionId !== lastCtx.sessionManager.getSessionId()) return;
+    if (active && view.sessionId !== active.sessionManager.getSessionId()) return;
     workActivity = {
       sessionId: view.sessionId,
       active:
@@ -155,30 +153,33 @@ export default function terminalStatusTitle(pi) {
       deferredWrite = undefined;
       writeTitle(ctx);
     }, 0);
-    deferredWrite.unref?.();
+    deferredWrite.unref();
   }
 
-  pi.on("session_start", async (_event, ctx) => {
+  pi.on("session_start", (_event, ctx) => {
+    if (ctx.mode !== "tui") return;
     leadStatus = "idle";
     if (workActivity?.sessionId !== ctx.sessionManager.getSessionId()) workActivity = undefined;
     refreshStatus(ctx);
     scheduleWrite(ctx);
   });
 
-  pi.on("agent_start", async (_event, ctx) => {
+  pi.on("agent_start", (_event, ctx) => {
+    if (!active) return;
     leadStatus = "working";
     refreshStatus(ctx);
   });
 
-  pi.on("agent_settled", async (event, ctx) => {
+  pi.on("agent_settled", (event, ctx) => {
+    if (!active) return;
     leadStatus = event.aborted ? "idle" : "done";
     refreshStatus(ctx);
   });
 
-  pi.on("session_shutdown", async () => {
+  pi.on("session_shutdown", () => {
     clearDeferredWrite();
     stopSpinner();
-    lastCtx = undefined;
+    active = undefined;
     projectCwd = undefined;
     projectName = DEFAULT_TITLE;
     workActivity = undefined;

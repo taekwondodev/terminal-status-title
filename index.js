@@ -71,6 +71,7 @@ export default function terminalStatusTitle(pi) {
   let active;
   let projectCwd;
   let projectName = DEFAULT_TITLE;
+  let lastTitle;
 
   function clearDeferredWrite() {
     if (!deferredWrite) return;
@@ -78,7 +79,7 @@ export default function terminalStatusTitle(pi) {
     deferredWrite = undefined;
   }
 
-  function writeTitle(ctx = active) {
+  function writeTitle(ctx = active, force = false) {
     if (!ctx) return;
 
     active = ctx;
@@ -86,7 +87,10 @@ export default function terminalStatusTitle(pi) {
       projectName = getProjectName(ctx.cwd);
       projectCwd = ctx.cwd;
     }
-    ctx.ui.setTitle(formatTitle(pi, projectName, status, spinnerFrame));
+    const nextTitle = formatTitle(pi, projectName, status, spinnerFrame);
+    if (!force && nextTitle === lastTitle) return;
+    lastTitle = nextTitle;
+    ctx.ui.setTitle(nextTitle);
   }
 
   function stopSpinner() {
@@ -113,6 +117,10 @@ export default function terminalStatusTitle(pi) {
   }
 
   function setStatus(nextStatus, ctx) {
+    if (status === nextStatus && active === ctx) {
+      writeTitle(ctx);
+      return;
+    }
     clearDeferredWrite();
     status = nextStatus;
     active = ctx;
@@ -138,12 +146,11 @@ export default function terminalStatusTitle(pi) {
   pi.events.on("dev/work-view", (view) => {
     if (!view || typeof view.sessionId !== "string" || !Array.isArray(view.children)) return;
     if (active && view.sessionId !== active.sessionManager.getSessionId()) return;
-    workActivity = {
-      sessionId: view.sessionId,
-      active:
-        view.children.some((child) => child?.status === "running" || child?.status === "waiting") ||
-        (typeof view.commands?.running === "number" && view.commands.running > 0),
-    };
+    const nextActive =
+      view.children.some((child) => child?.status === "running" || child?.status === "waiting") ||
+      (typeof view.commands?.running === "number" && view.commands.running > 0);
+    if (workActivity?.sessionId === view.sessionId && workActivity.active === nextActive) return;
+    workActivity = { sessionId: view.sessionId, active: nextActive };
     refreshStatus();
   });
 
@@ -151,7 +158,7 @@ export default function terminalStatusTitle(pi) {
     clearDeferredWrite();
     deferredWrite = setTimeout(() => {
       deferredWrite = undefined;
-      writeTitle(ctx);
+      writeTitle(ctx, true);
     }, 0);
     deferredWrite.unref();
   }
@@ -185,5 +192,6 @@ export default function terminalStatusTitle(pi) {
     workActivity = undefined;
     leadStatus = "idle";
     status = "idle";
+    lastTitle = undefined;
   });
 }
